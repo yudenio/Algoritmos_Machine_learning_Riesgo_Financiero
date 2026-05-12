@@ -1,0 +1,1593 @@
+---
+title: "TODO PODEROSO"
+author: '20200319'
+date: "`r Sys.Date()`"
+output:
+  rmdformats::downcute:
+    lightbox: true
+    gallery: false
+    code_download: yes
+    code_folding: show
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+```{css, echo=FALSE}
+.Wrap {
+  width: 100%;
+  max-width: 2000px;
+}
+.Sidebar {
+  width: 210px;
+  padding: 40px 0 10px;
+  background: #EBE3DA;
+}
+.Content {
+  padding: 0 20px 0 50px;
+}
+.Main {
+  padding-left: 200px;
+}
+#toc > ul li a {
+  font-size: 0.8rem;
+  color: black;
+}
+```
+
+```{r}
+rm(list = ls())
+graphics.off()
+cat("\014")
+options(scipen = 999)
+options(digits = 3)
+setwd(dirname(rstudioapi::getActiveDocumentContext()$path))
+getwd()
+
+library(pacman)
+p_load(foreign, DataExplorer, recipes, MLmetrics, caret, 
+       caTools)
+```
+
+# CASO Riesgo Financiero  
+
+La data Risk.sav contiene la información financiera de  
+más de 4000 clientes. El objetivo es predecir la variable  
+RIESGO.   
+
+Variable Dependiente o Target:    
+           RIESGO   (0 = Bajo, 1 = Alto)  
+
+Variables Independientes o Predictoras:  
+           EDAD          (Edad del cliente en años)    
+           GENERO        (Género del cliente,   
+                          1 = Masculino 2 = Femenino)  
+           EST_MARITAL   (Estado civil del cliente,   
+                          1 = Casado 2 = Soltero, 3 = Otros)   
+           HIJOS         (Número de hijos del cliente)  
+           INGRESO       (Ingresos anuales familiares del  
+                          cliente en dólares)  
+           TARJETAS      (Número de tarjetas de crédito)    
+           PRESTAMO      (Número de préstamos)  
+           PAGO          (Forma de pago, 1 = mensual 2 = semanal)  
+           HIPOTECA      (Cuenta con hipoteca, 1 = No 2 = Si)  
+
+Variable de identificación:   
+           ID      (Código del cliente)  
+           
+# Lectura da datos  
+
+```{r}
+library(foreign)
+datos <- read.spss("Risk.sav",
+                   use.value.labels = TRUE, 
+                   to.data.frame = TRUE)
+
+attr(datos, "variable.labels") <- NULL
+str(datos)
+dim(datos)
+# No considerar la variable de identificación ID
+datos$ID <- NULL
+str(datos)
+# Etiquetando las opciones de las variables categóricas
+levels(datos$GENERO) <- c("Masc", "Fem")
+contrasts(datos$RIESGO)
+table(datos$RIESGO)
+prop.table(table(datos$RIESGO))
+```
+
+# Selección de muestra de entrenamiento (70%) y evaluación (30%)
+
+```{r}
+library(caret)
+set.seed(2024) 
+index <- createDataPartition(datos$RIESGO, p = 0.7, list = FALSE)
+data.train <- datos[ index, ]            
+data.test  <- datos[-index, ]            
+prop.table(table(datos$RIESGO))
+prop.table(table(data.train$RIESGO))
+prop.table(table(data.test$RIESGO))
+library(DataExplorer)
+plot_missing(datos)
+
+```
+
+# Pre-procesamiento de los datos con el paquete recipes
+
+```{r}
+library(recipes)
+# 1. Definir cuál es la variable respuesta, los predictores y 
+#    el set de datos de entrenamiento. recipe().
+# 2. Definir todas las transformaciones (escalado, selección, 
+#    filtrado…) que se desea aplicar. step_().
+# 3. Aprender los parámetros necesarios para dichas
+#    transformaciones con las observaciones de entrenamiento.
+#    prep().
+# 4. Aplicar las trasformaciones aprendidas a cualquier 
+#    conjunto de datos. bake().
+
+# 1. Definir cuál es la variable respuesta, los predictores y 
+#    el set de datos de entrenamiento. recipe().
+set.seed(2024)
+objeto_recipe <- recipe(RIESGO ~ ., data =  data.train)
+objeto_recipe#ya no es necesario indicar que no se debe hacerdummy con el target
+
+# 2. Definir todas las transformaciones (escalado, selección, 
+#    filtrado…) que se desea aplicar. step_().
+
+# Transformaciones disponibles:
+# * Basic: logs, roots, polynomials, logits, hyperbolics
+# * Encodings: dummy variables, “other” factor level collapsing, 
+#              discretization
+# * Date Features: Encodings for day/doy/month etc, 
+#                  holiday indicators
+# * Filters: correlation, near-zero variables, 
+#            linear dependencies
+# * Imputation: K-nearest neighbors, bagged trees, 
+#               mean/mode imputation,
+# * Normalization/Transformations: center, scale, range, 
+#                                  Box-Cox, Yeo-Johnson
+# * Dimension Reduction: PCA, kernel PCA, ICA, Isomap, 
+#                        data depth features, class distances
+# * Others: spline basis functions, interactions, 
+#           spatial sign
+
+# Permite 4 métodos de imputación:
+# * step_impute_bag():  imputación vía Bagged Trees.
+# * step_impute_knn():  imputación vía K-Nearest Neighbors.
+# * step_impute_mean(): imputación vía media del predictor 
+#                       (predictores continuos).
+# * step_impute_mode(): imputación vía moda del predictor 
+#                       (predictores cualitativos).
+
+# Permite detectar y eliminar variables altamente correlacionadas
+# Ejemplo: 
+# step_corr( all_numeric(), - all_outcomes(), threshold = 0.5)
+
+# Permite transformar las variables
+# Ejemplos: step_center(all_numeric()), 
+#           step_scale(all_numeric()),
+#           step_normalize(all_numeric()),
+#           step_range(all_numeric()),  -> [0,1]
+#           step_BoxCox(all_numeric()),
+#           step_log(all_numeric()),
+
+# Permite detectar y eliminar variables con poca variancia
+# We define a variable as degenerate if either is true
+# - The ratio of the most common value to the second most
+#   common value is less than 95:5
+# - The percentage of distinct values out of the number of 
+#   total samples is less than 10
+# Ejemplo: step_nzv(all_predictors(), 
+#                   options = list(freq_cut = 95/5, 
+#                                  unique_cut = 10) )
+
+# Otras opciones:
+# step_dummy(all_nominal(), -all_outcomes()),  # Crear variables dummy
+# step_rm(variable 1, variable 2)              # Eliminar variables
+# step_other(all_nominal(), -all_outcomes(), threshold = 0.07, other = "other") 
+# step_novel(all_nominal(), -all_outcomes(), new_level = "new") 
+# step_sample(size = 2000, skip = TRUE) Para trabajar con una muestra  
+# step_discretize(variable, num_breaks = 4) Para discretizar variables
+# Si el argumento skip = TRUE, sólo se aplicará en el training
+
+# El primer paso es 'step_impute_knn', que imputa los valores faltantes en todas las variables predictoras utilizando el método de los k vecinos más cercanos (k-NN).
+objeto_recipe <- objeto_recipe %>% 
+                 step_impute_knn(all_predictors())
+# El segundo paso es 'step_nzv', que elimina las variables que tienen una varianza mínima. 
+# En otras palabras, elimina las variables que tienen pocos valores únicos en relación con el número de muestras.
+objeto_recipe <- objeto_recipe %>%
+                 step_nzv(all_predictors())
+# El tercer paso es 'step_range', que escala todas las variables numéricas al rango [0, 1] utilizando la transformación Min-Max.
+objeto_recipe <- objeto_recipe %>%
+                 step_range(all_numeric())
+# El último paso es 'step_dummy', que convierte todas las variables nominales en variables dummy (también conocidas como variables indicadoras), excepto la variable de respuesta.
+objeto_recipe <- objeto_recipe %>%
+                 step_dummy(all_nominal(), -all_outcomes())
+objeto_recipe
+# 3. Aprender los parámetros necesarios para dichas
+#    transformaciones con las observaciones de entrenamiento.
+trained_recipe <- prep(objeto_recipe, training = data.train)
+trained_recipe
+# 4. Aplicar las trasformaciones aprendidas a cualquier 
+#    conjunto de datos. bake().
+data.train.prep <- bake(trained_recipe, new_data = NULL)
+data.test.prep  <- bake(trained_recipe, new_data = data.test)
+data.train.prep1 <- as.data.frame(data.train.prep)
+data.test.prep1  <- as.data.frame(data.test.prep)
+```
+
+# Definiendo los predictores y la variable objetivo
+
+```{r}
+target <- "RIESGO"
+predictores<- setdiff(names(data.train.prep1), target)
+predictores
+
+levels(data.train.prep1$RIESGO)
+pos <- levels(data.train.prep1$RIESGO)[2]
+pos
+neg <- levels(data.train.prep1$RIESGO)[1]
+neg
+```
+# 1 K-NN
+## 1.1 Aplicando el algoritmo k-nn con Validación Cruzada Repetida
+
+```{r}
+modelLookup(model = 'knn')
+set.seed(2024)
+ctrl <- trainControl(method = "repeatedcv", repeats = 3, number = 10)
+modelo_knn <- train(data.train.prep1[, predictores], 
+                    data.train.prep1[, target], 
+                    method = "knn",
+                    trControl = ctrl, 
+                    tuneGrid = expand.grid(k = seq(1, 61, 2)),
+                    metric = "Accuracy")
+modelo_knn
+modelo_knn$resample
+mean(modelo_knn$resample$Accuracy)
+modelo_knn$finalModel
+modelo_knn$bestTune
+plot(modelo_knn)
+varImp(modelo_knn)
+plot(varImp(modelo_knn))
+PROBA.KNN <- predict(modelo_knn, newdata = data.test.prep1, type = "prob")
+head(PROBA.KNN)
+PROBA.KNN <- PROBA.KNN[, 2]
+head(PROBA.KNN)
+CLASE.KNN <- predict(modelo_knn, newdata = data.test.prep1)
+head(CLASE.KNN)
+```
+
+## 1.2 Evaluando la performance del modelo k-nn en testing
+
+```{r}
+result1 <- caret::confusionMatrix(CLASE.KNN, data.test$RIESGO, pos)
+result1
+result1$byClass["Sensitivity"] 
+result1$byClass["Specificity"] 
+result1$overall["Accuracy"]
+result1$byClass["Balanced Accuracy"]
+library(caTools)
+colAUC(PROBA.KNN, data.test.prep$RIESGO, plotROC = TRUE) -> auc_knn
+abline(0, 1, col = "red", lty = 2)
+auc_knn
+library(MLmetrics)
+real <- as.numeric(data.test.prep$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(PROBA.KNN, real) -> logloss_knn
+logloss_knn
+# Curva Precision / Recall
+library(ROCR)
+pred <- ROCR::prediction(PROBA.KNN,
+                         data.test$RIESGO)
+perf <- performance(pred, "prec", "rec")
+plot(perf,
+     avg = "threshold",
+     colorize = TRUE,
+     lwd = 3,
+     xlim = c(0, 1),
+     ylim = c(0, 1),
+     main = "Curva Precision/Recall")
+perf1 <- performance(pred, "prec", "rec", measure = "aucpr")
+perf1 <- perf1@y.values; perf1[[1]]
+result1$byClass["Prevalence"]
+# Obteniendo puntos de corte (precisión y recall)
+puntos.corte <- data.frame(prob = perf@alpha.values[[1]],
+                           pre  = perf@x.values[[1]],
+                           rec  = perf@y.values[[1]])
+library(dplyr)
+library(psych)
+puntos.corte %>% rowwise() %>%
+  mutate(F1 = harmonic.mean(c(pre, rec))) -> puntos.corte
+optimo            <- which.max(puntos.corte$F1)
+puntos.corte[optimo, ]
+prob_opt1 <- puntos.corte[optimo, "prob"]; prob_opt1
+```
+
+## 1.3 NUEVO UMBRAL knn
+
+```{r}
+proba.modelo_umbral1 <- predict(modelo_knn,
+                                newdata = data.test.prep1, 
+                                type = "prob")
+proba.modelo_umbral1 <- proba.modelo_umbral1[, 2]
+library(pROC)
+roc1 <- roc(data.test.prep1$RIESGO, proba.modelo_umbral1)
+umbral1 <- pROC::coords(roc1, "best")
+
+clase.modelo_umbral1 <- ifelse(proba.modelo_umbral1 >= umbral1$threshold,
+                               pos, neg)
+clase.modelo_umbral1 <- factor(clase.modelo_umbral1 ,
+                               levels = c(neg, pos)) 
+
+result1.1 <- caret::confusionMatrix(clase.modelo_umbral1,
+                                  data.test.prep1$RIESGO,
+                                  positive = pos)
+# Curva ROC y AUC
+colAUC(proba.modelo_umbral1,
+       data.test.prep1$RIESGO,
+       plotROC = F) -> auc1.1
+
+#plot(roc1, legacy.axes = TRUE, print.thres = TRUE)
+
+plot.roc(data.test.prep1$RIESGO, proba.modelo_umbral1, 
+         xlab = "1 - Especificidad", 
+         ylab = "Sensibilidad", 
+         legacy.axes = TRUE,
+         col = "blue",
+         max.auc.polygon = TRUE,
+         auc.polygon = TRUE,
+         auc.polygon.col = "lightblue",
+         print.auc = TRUE,
+         print.thres = TRUE)
+# Log-Loss
+real <- as.numeric(data.test.prep1$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(proba.modelo_umbral1, real) -> logloss1.1
+result1.1
+```
+# 2 RRESION LOGISTICA
+## 2.1 Aplicando el modelo de Regresión Logística
+
+```{r}
+modelLookup(model = 'glm')
+set.seed(2024)
+ctrl <- trainControl(method = "repeatedcv", repeats = 3, number = 10)
+modelo_rl <- train(data.train.prep1[, predictores],
+                   data.train.prep1[, target], 
+                   method = "glm", family = "binomial", # Reg Log
+                   trControl = ctrl, 
+                   tuneLength = 5,
+                   metric = "Accuracy")
+modelo_rl
+modelo_rl$resample
+mean(modelo_rl$resample$Accuracy)
+modelo_rl$finalModel
+modelo_rl$bestTune
+#plot(modelo_rl)
+varImp(modelo_rl)
+plot(varImp(modelo_rl))
+PROBA.RL <- predict(modelo_rl, newdata = data.test.prep1, type = "prob")
+head(PROBA.RL)
+PROBA.RL <- PROBA.RL[, 2]
+head(PROBA.RL)
+CLASE.RL <- predict(modelo_rl, newdata = data.test.prep1)
+head(CLASE.RL)
+```
+
+## 2.2 Evaluando la performance del modelo de Regresión Logística
+
+```{r}
+result2 <- caret::confusionMatrix(CLASE.RL, data.test$RIESGO, pos)
+result2
+result2$byClass["Sensitivity"] 
+result2$byClass["Specificity"] 
+result2$overall["Accuracy"]
+result2$byClass["Balanced Accuracy"]
+library(caTools)
+colAUC(PROBA.RL, data.test.prep1$RIESGO, plotROC = TRUE) -> auc_rl
+abline(0, 1, col = "red")
+auc_rl
+real <- as.numeric(data.test.prep1$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(PROBA.RL, real)  -> logloss_rl
+logloss_rl
+# Curva Precision / Recall
+library(ROCR)
+pred <- ROCR::prediction(PROBA.RL,
+                         data.test$RIESGO)
+perf <- performance(pred, "prec", "rec")
+plot(perf,
+     avg = "threshold",
+     colorize = TRUE,
+     lwd = 3,
+     xlim = c(0, 1),
+     ylim = c(0, 1),
+     main = "Curva Precision/Recall")
+perf2 <- performance(pred, "prec", "rec", measure = "aucpr")
+perf2 <- perf2@y.values; perf2[[1]]
+result2$byClass["Prevalence"]
+# Obteniendo puntos de corte (precisión y recall)
+puntos.corte <- data.frame(prob = perf@alpha.values[[1]],
+                           pre  = perf@x.values[[1]],
+                           rec  = perf@y.values[[1]])
+library(dplyr)
+library(psych)
+puntos.corte %>% rowwise() %>%
+  mutate(F1 = harmonic.mean(c(pre, rec))) -> puntos.corte
+optimo            <- which.max(puntos.corte$F1)
+puntos.corte[optimo, ]
+prob_opt2 <- puntos.corte[optimo, "prob"]; prob_opt2
+```
+
+## 2.3 NUEVO UMBRAL RL
+
+```{r}
+proba.modelo_umbral2 <- predict(modelo_rl,
+                                newdata = data.test.prep1, 
+                                type = "prob")
+proba.modelo_umbral2 <- proba.modelo_umbral2[, 2]
+
+roc2 <- roc(data.test.prep1$RIESGO, proba.modelo_umbral2)
+umbral2 <- pROC::coords(roc2, "best")
+
+clase.modelo_umbral2 <- ifelse(proba.modelo_umbral2 >= umbral2$threshold,
+                               pos, neg)
+clase.modelo_umbral2 <- factor(clase.modelo_umbral2 ,
+                               levels = c(neg, pos)) 
+
+result2.1 <- caret::confusionMatrix(clase.modelo_umbral2,
+                                  data.test.prep1$RIESGO,
+                                  positive = pos)
+# Curva ROC y AUC
+colAUC(proba.modelo_umbral2,
+       data.test.prep1$RIESGO,
+       plotROC = F) -> auc2.1
+#plot(roc2, legacy.axes = TRUE, print.thres = TRUE)
+
+plot.roc(data.test.prep1$RIESGO, proba.modelo_umbral2, 
+         xlab = "1 - Especificidad", 
+         ylab = "Sensibilidad", 
+         legacy.axes = TRUE,
+         col = "blue",
+         max.auc.polygon = TRUE,
+         auc.polygon = TRUE,
+         auc.polygon.col = "lightblue",
+         print.auc = TRUE,
+         print.thres = TRUE)
+# Log-Loss
+real <- as.numeric(data.test.prep$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(proba.modelo_umbral2, real) -> logloss2.1
+result2.1
+```
+# 3 NAIVE BAYES
+## 3.1 Aplicando el modelo de Naive Bayes
+
+```{r}
+modelLookup(model = 'nb')
+set.seed(2024)
+ctrl <- trainControl(method = "repeatedcv",
+                     repeats = 3, number = 10)
+
+modelo_nb <- train(data.train.prep1[, predictores],
+                   data.train.prep1[, target], 
+                        #laplace = 1
+                        method = "nb", 
+                        trControl = ctrl, 
+                        tuneLength = 5,
+                   #tuneGrid=expand.grid(fL=c(0,1,2)),
+                   #usekernel=T,
+                   #adjust=seq(0,1,0.1)
+                        metric = "Accuracy")
+modelo_nb
+#modelo_nb$bestTune
+
+#plot(modelo_nb)
+plot(varImp(modelo_nb))
+#prediciendo probabilidad
+PROBA.NB <- predict(modelo_nb, data.test.prep1,
+                    type = "prob") # "prob" o "raw", depent del paquete
+
+
+head(PROBA.NB)
+#prediciendo clase
+CLASE.NB <- predict(modelo_nb, data.test.prep1,
+                    type = "raw")
+
+
+PROBA.NB <- PROBA.NB[, 2]
+head(CLASE.NB)
+
+# Entendiendo el bindwidh o parámetro adjust -------------------
+# Histograma con el paquete ggplot2
+library(ggplot2)
+
+ggplot(datos) + aes(INGRESO) + 
+  geom_histogram(color = "black", fill = "blue") 
+
+ggplot(datos) + aes(INGRESO) + 
+  geom_density(color = "black", fill = "blue", adjust = 1) 
+
+# Probar con adjust = 0.1, 0.3, 0.8
+
+
+
+#######
+
+#library(ggplot2)
+#PROBA.NBA <- PROBA.NB[, 2]
+#PROBA.NBB <- PROBA.NB[, 1]
+'ggplot(PROBA.NB) + 
+  geom_density(aes(PROBA.NBA), color = "black",
+               fill = "cadetblue3", adjust = 1) + 
+  geom_density(aes(PROBA.NBB), color = "black",
+               fill = "salmon", adjust = 1) + 
+  labs(title = "Distribución de los valores", 
+       x = "Valores") +
+  scale_x_continuous(breaks = seq(-2, 10, 0.5)) +
+  geom_vline(xintercept = 3.5, col = "red", linetype = "dashed") +
+  theme_bw()'
+
+
+```
+
+## 3.2 Evaluando la performance del modelo nb en testing
+
+```{r}
+result3 <- caret::confusionMatrix(CLASE.NB,
+                                  data.test$RIESGO,
+                                  positive = pos)
+result3
+library(caTools)
+colAUC(PROBA.KNN, data.test.prep1$RIESGO, plotROC = T) -> auc_nb
+abline(0, 1, col = "red")
+auc_nb
+
+library(MLmetrics)
+real <- as.numeric(data.test.prep1$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(PROBA.NB, real) -> logloss_nb
+
+# Curva Precision / Recall
+
+library(ROCR)
+pred <- ROCR::prediction(PROBA.NB,
+                         data.test$RIESGO)
+perf <- performance(pred, "prec", "rec")
+plot(perf,
+     avg = "threshold",
+     colorize = TRUE,
+     lwd = 3,
+     xlim = c(0, 1),
+     ylim = c(0, 1),
+     main = "Curva Precision/Recall")
+perf3 <- performance(pred, "prec", "rec", measure = "aucpr")
+perf3 <- perf3@y.values; perf3[[1]]
+result2$byClass["Prevalence"]
+# Obteniendo puntos de corte (precisión y recall)
+puntos.corte <- data.frame(prob = perf@alpha.values[[1]],
+                           pre  = perf@x.values[[1]],
+                           rec  = perf@y.values[[1]])
+library(dplyr)
+library(psych)
+puntos.corte %>% rowwise() %>%
+  mutate(F1 = harmonic.mean(c(pre, rec))) -> puntos.corte
+optimo            <- which.max(puntos.corte$F1)
+puntos.corte[optimo, ]
+prob_opt3 <- puntos.corte[optimo, "prob"]; prob_opt3
+```
+
+## 3.3 NUEVO UMBRAL Naive Bayes
+
+```{r}
+proba.modelo_umbral3 <- predict(modelo_nb,
+                                newdata = data.test.prep1, 
+                                type = "prob")
+proba.modelo_umbral3 <- proba.modelo_umbral3[, 2]
+
+roc3 <- roc(data.test.prep1$RIESGO, proba.modelo_umbral3)
+umbral3 <- pROC::coords(roc3, "best")
+
+clase.modelo_umbral3 <- ifelse(proba.modelo_umbral3 >= umbral3$threshold,
+                               pos, neg)
+clase.modelo_umbral3 <- factor(clase.modelo_umbral3 ,
+                               levels = c(pos, neg)) 
+
+result3.1 <- caret::confusionMatrix(clase.modelo_umbral3,
+                                  data.test.prep1$RIESGO,
+                                  positive = pos)
+# Curva ROC y AUC
+colAUC(proba.modelo_umbral3,
+       data.test.prep1$RIESGO,
+       plotROC = F) -> auc3.1
+#plot(roc3, legacy.axes = TRUE, print.thres = TRUE)
+
+plot.roc(data.test.prep1$RIESGO, proba.modelo_umbral3, 
+         xlab = "1 - Especificidad", 
+         ylab = "Sensibilidad", 
+         legacy.axes = TRUE,
+         col = "blue",
+         max.auc.polygon = TRUE,
+         auc.polygon = TRUE,
+         auc.polygon.col = "lightblue",
+         print.auc = TRUE,
+         print.thres = TRUE)
+# Log-Loss
+real <- as.numeric(data.test.prep1$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(proba.modelo_umbral3, real) -> logloss3.1
+
+result3.1
+```
+
+# 4 MAQUINAS DE SOPORTE VECTORIAL
+
+```{r}
+p_load(mlbench, e1071, foreign, caret, MLmetrics, recipes, 
+       yardstick)
+```
+
+```{r}
+
+```
+
+## 4.1 SVM lineal
+
+```{r}
+# Relación de hiperparámetros a ajustar de un modelo
+modelLookup(model = 'svmLinear')   # SVC
+
+control <- trainControl("cv", number = 10, classProbs = TRUE)
+
+set.seed(123)
+model_svmL <- train(RIESGO ~., 
+                    data = data.train,
+                    method = "svmLinear",  # SVC
+                    trControl = control,
+                    #tuneLength = 10,
+                    tuneGrid = expand.grid(C = 0.0202),
+                    #tuneGrid = expand.grid(C = seq(0,1,length= 100)),
+                    preProcess = c("center", "scale") #(X - media)/desv est
+                    )
+
+model_svmL
+model_svmL$bestTune
+
+
+predicted.classes_1 <- predict(model_svmL,data.test)
+head(predicted.classes_1)
+
+# Accuracy
+mean(predicted.classes_1 == data.test$RIESGO)
+#mean(model_svml$resample$Accuracy)
+```
+### 4.1.1 Evaluando la performance del modelo SVML
+
+```{r}
+
+model_svmL$resample
+mean(model_svmL$resample$Accuracy)
+model_svmL$finalModel
+#plot(model_svmL)
+model_svmL$bestTune
+varImp(model_svmL)
+plot(varImp(model_svmL))
+PROBA.SVML <- predict(model_svmL, newdata = data.test, type = "prob")
+head(PROBA.SVML)
+PROBA.SVML <- PROBA.SVML[, 2]
+CLASE.SVML <- predict(model_svmL, newdata = data.test)
+
+result4 <- caret::confusionMatrix(CLASE.SVML, data.test$RIESGO, positive = "Alto")
+result4
+result4$byClass["Sensitivity"] 
+result4$byClass["Specificity"] 
+result4$overall["Accuracy"]
+result4$byClass["Balanced Accuracy"]
+library(caTools)
+colAUC(PROBA.SVML, data.test$RIESGO, plotROC = TRUE) -> auc_svmL
+#abline(0, 1, col = "red")
+auc_svmL
+real <- as.numeric(data.test$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(PROBA.SVML, real)  -> logloss_svmL
+logloss_svmL
+
+# Curva Precision / Recall
+
+library(ROCR)
+pred <- ROCR::prediction(PROBA.SVML,
+                         data.test$RIESGO)
+perf <- performance(pred, "prec", "rec")
+plot(perf,
+     avg = "threshold",
+     colorize = TRUE,
+     lwd = 3,
+     xlim = c(0, 1),
+     ylim = c(0, 1),
+     main = "Curva Precision/Recall")
+perf4 <- performance(pred, "prec", "rec", measure = "aucpr")
+perf4 <- perf4@y.values; perf4[[1]]
+result4$byClass["Prevalence"]
+# Obteniendo puntos de corte (precisión y recall)
+puntos.corte <- data.frame(prob = perf@alpha.values[[1]],
+                           pre  = perf@x.values[[1]],
+                           rec  = perf@y.values[[1]])
+library(dplyr)
+library(psych)
+puntos.corte %>% rowwise() %>%
+  mutate(F1 = harmonic.mean(c(pre, rec))) -> puntos.corte
+optimo            <- which.max(puntos.corte$F1)
+puntos.corte[optimo, ]
+prob_opt4 <- puntos.corte[optimo, "prob"]; prob_opt4
+```
+
+### 4.1.2 NUEVO UMBRAL ROC SVML
+
+```{r}
+proba.modelo_umbral4 <- predict(model_svmL,
+                                newdata = data.test, 
+                                type = "prob")
+proba.modelo_umbral4 <- proba.modelo_umbral4[, 2]
+
+roc4 <- roc(data.test$RIESGO, proba.modelo_umbral4)
+umbral4 <- pROC::coords(roc4, "best")
+
+clase.modelo_umbral4 <- ifelse(proba.modelo_umbral4 >= umbral4$threshold,
+                               "Alto", "Bajo")
+clase.modelo_umbral4 <- factor(clase.modelo_umbral4 ,
+                               levels = c("Bajo", "Alto")) 
+
+result4.1 <- caret::confusionMatrix(clase.modelo_umbral4,
+                                  data.test$RIESGO,
+                                  positive = "Alto")
+# Curva ROC y AUC
+colAUC(proba.modelo_umbral4,
+       data.test$RIESGO,
+       plotROC = F) -> auc4.1
+#plot(roc2, legacy.axes = TRUE, print.thres = TRUE)
+
+plot.roc(data.test.prep$RIESGO, proba.modelo_umbral4, 
+         xlab = "1 - Especificidad", 
+         ylab = "Sensibilidad", 
+         legacy.axes = TRUE,
+         col = "blue",
+         max.auc.polygon = TRUE,
+         auc.polygon = TRUE,
+         auc.polygon.col = "lightblue",
+         print.auc = TRUE,
+         print.thres = TRUE)
+# Log-Loss
+real <- as.numeric(data.test$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(proba.modelo_umbral4, real) -> logloss4.1
+
+result4.1
+```
+
+## 4.2 SVM con kernel radial
+
+```{r}
+# Relación de hiperparámetros a ajustar de un modelo
+modelLookup(model = 'svmRadial')
+
+control <- trainControl("cv", number = 10,classProbs = TRUE)
+set.seed(123)
+model_svmR <- train(RIESGO ~., 
+                 data = data.train, 
+                 method = "svmRadial",
+                 trControl = control,
+                 preProcess = c("center", "scale"),
+                 #tuneLength = 10,
+                 tuneGrid = expand.grid(C = 0.25, sigma = 0.101)
+                 #tuneGrid = expand.grid(C = seq(0, 5, 0.05), sigma = 0.1134)
+                )
+
+model_svmR
+
+#plot(model_svmR)
+
+model_svmR$bestTune
+
+predicted.classes_3 <- predict(model_svmR, data.test)
+
+# Accuracy
+mean(predicted.classes_3 == data.test$RIESGO)
+```
+### 4.2.1 Evaluando la performance del modelo SVMR 
+```{r}
+
+model_svmR$resample
+mean(model_svmR$resample$Accuracy)
+model_svmR$finalModel
+#plot(model_svmR)
+model_svmR$bestTune
+varImp(model_svmR)
+plot(varImp(model_svmR))
+PROBA.SVMR <- predict(model_svmR, newdata = data.test, type = "prob")
+head(PROBA.SVMR)
+PROBA.SVMR <- PROBA.SVMR[, 2]
+CLASE.SVMR <- predict(model_svmR, newdata = data.test)
+
+result5 <- caret::confusionMatrix(CLASE.SVMR, data.test$RIESGO, positive = "Alto")
+result5
+result5$byClass["Sensitivity"] 
+result5$byClass["Specificity"] 
+result5$overall["Accuracy"]
+result5$byClass["Balanced Accuracy"]
+library(caTools)
+colAUC(PROBA.SVMR, data.test$RIESGO, plotROC = TRUE) -> auc_svmR
+#abline(0, 1, col = "red")
+auc_svmR
+real <- as.numeric(data.test$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(PROBA.SVMR, real)  -> logloss_svmR
+logloss_svmR
+
+# Curva Precision / Recall
+
+library(ROCR)
+pred <- ROCR::prediction(PROBA.SVMR,
+                         data.test$RIESGO)
+perf <- performance(pred, "prec", "rec")
+plot(perf,
+     avg = "threshold",
+     colorize = TRUE,
+     lwd = 3,
+     xlim = c(0, 1),
+     ylim = c(0, 1),
+     main = "Curva Precision/Recall")
+perf5 <- performance(pred, "prec", "rec", measure = "aucpr")
+perf5 <- perf5@y.values; perf5[[1]]
+result5$byClass["Prevalence"]
+# Obteniendo puntos de corte (precisión y recall)
+puntos.corte <- data.frame(prob = perf@alpha.values[[1]],
+                           pre  = perf@x.values[[1]],
+                           rec  = perf@y.values[[1]])
+library(dplyr)
+library(psych)
+puntos.corte %>% rowwise() %>%
+  mutate(F1 = harmonic.mean(c(pre, rec))) -> puntos.corte
+optimo            <- which.max(puntos.corte$F1)
+puntos.corte[optimo, ]
+prob_opt5 <- puntos.corte[optimo, "prob"]; prob_opt5
+```
+
+### 4.2.2 NUEVO UMBRAL ROC SVMR
+```{r}
+proba.modelo_umbral5 <- predict(model_svmR,
+                                newdata = data.test, 
+                                type = "prob")
+proba.modelo_umbral5 <- proba.modelo_umbral5[, 2]
+
+roc5 <- roc(data.test$RIESGO, proba.modelo_umbral5)
+umbral5 <- pROC::coords(roc5, "best")
+
+clase.modelo_umbral5 <- ifelse(proba.modelo_umbral5 >= umbral5$threshold,
+                               "Alto", "Bajo")
+clase.modelo_umbral5 <- factor(clase.modelo_umbral5 ,
+                               levels = c("Bajo", "Alto")) 
+
+result5.1 <- caret::confusionMatrix(clase.modelo_umbral5,
+                                  data.test$RIESGO,
+                                  positive = "Alto")
+# Curva ROC y AUC
+colAUC(proba.modelo_umbral5,
+       data.test$RIESGO,
+       plotROC = F) -> auc5.1
+#plot(roc2, legacy.axes = TRUE, print.thres = TRUE)
+
+plot.roc(data.test.prep$RIESGO, proba.modelo_umbral5, 
+         xlab = "1 - Especificidad", 
+         ylab = "Sensibilidad", 
+         legacy.axes = TRUE,
+         col = "blue",
+         max.auc.polygon = TRUE,
+         auc.polygon = TRUE,
+         auc.polygon.col = "lightblue",
+         print.auc = TRUE,
+         print.thres = TRUE)
+# Log-Loss
+real <- as.numeric(data.test$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(proba.modelo_umbral5, real) -> logloss5.1
+
+result5.1
+```
+
+## 4.3 SVM con kernel polinomial
+
+```{r}
+# Relación de hiperparámetros a ajustar de un modelo
+modelLookup(model = 'svmPoly')
+
+control <- trainControl("cv", number = 10,classProbs = TRUE)
+set.seed(123)
+model_svmP <- train(RIESGO ~., 
+                 data = data.train, 
+                 method = "svmPoly",
+                 trControl = control,
+                 preProcess = c("center", "scale"),
+                 #tuneLength = 4,
+                 tuneGrid = expand.grid(C = 0.5, scale=0.1, degree= 2)
+                 )
+
+model_svmP
+
+#plot(model_svmP)
+
+model_svmP$bestTune
+
+predicted.classes_4 <- predict(model_svmP, data.test)
+
+# Accuracy
+mean(predicted.classes_4 == data.test$RIESGO)
+```
+### 4.3.1 Evaluando la performance del modelo SVMP 
+```{r}
+
+model_svmP$resample
+mean(model_svmP$resample$Accuracy)
+model_svmP$finalModel
+#plot(model_svmP)
+model_svmP$bestTune
+varImp(model_svmP)
+plot(varImp(model_svmP))
+PROBA.SVMP <- predict(model_svmP, newdata = data.test, type = "prob")
+head(PROBA.SVMP)
+PROBA.SVMP <- PROBA.SVMP[, 2]
+CLASE.SVMR <- predict(model_svmP, newdata = data.test)
+
+result6 <- caret::confusionMatrix(CLASE.SVMR, data.test$RIESGO, positive = "Alto")
+result6
+result6$byClass["Sensitivity"] 
+result6$byClass["Specificity"] 
+result6$overall["Accuracy"]
+result6$byClass["Balanced Accuracy"]
+library(caTools)
+colAUC(PROBA.SVMP, data.test$RIESGO, plotROC = TRUE) -> auc_svmP
+#abline(0, 1, col = "red")
+auc_svmP
+real <- as.numeric(data.test$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(PROBA.SVMP, real)  -> logloss_svmP
+logloss_svmP
+
+# Curva Precision / Recall
+
+library(ROCR)
+pred <- ROCR::prediction(PROBA.SVMP,
+                         data.test$RIESGO)
+perf <- performance(pred, "prec", "rec")
+plot(perf,
+     avg = "threshold",
+     colorize = TRUE,
+     lwd = 3,
+     xlim = c(0, 1),
+     ylim = c(0, 1),
+     main = "Curva Precision/Recall")
+perf6 <- performance(pred, "prec", "rec", measure = "aucpr")
+perf6 <- perf6@y.values; perf6[[1]]
+result6$byClass["Prevalence"]
+# Obteniendo puntos de corte (precisión y recall)
+puntos.corte <- data.frame(prob = perf@alpha.values[[1]],
+                           pre  = perf@x.values[[1]],
+                           rec  = perf@y.values[[1]])
+library(dplyr)
+library(psych)
+puntos.corte %>% rowwise() %>%
+  mutate(F1 = harmonic.mean(c(pre, rec))) -> puntos.corte
+optimo            <- which.max(puntos.corte$F1)
+puntos.corte[optimo, ]
+prob_opt6 <- puntos.corte[optimo, "prob"]; prob_opt6
+```
+
+### 4.3.2 NUEVO UMBRAL ROC SVMP
+```{r}
+proba.modelo_umbral6 <- predict(model_svmP,
+                                newdata = data.test, 
+                                type = "prob")
+proba.modelo_umbral6 <- proba.modelo_umbral6[, 2]#Alto col 2
+
+roc6 <- roc(data.test$RIESGO, proba.modelo_umbral6)
+umbral6 <- pROC::coords(roc6, "best")
+
+clase.modelo_umbral6 <- ifelse(proba.modelo_umbral6 >= umbral6$threshold,
+                               "Alto", "Bajo")
+clase.modelo_umbral6 <- factor(clase.modelo_umbral6 ,
+                               levels = c("Bajo", "Alto")) 
+
+result6.1 <- caret::confusionMatrix(clase.modelo_umbral6,
+                                  data.test$RIESGO,
+                                  positive = "Alto")
+# Curva ROC y AUC
+colAUC(proba.modelo_umbral6,
+       data.test$RIESGO,
+       plotROC = F) -> auc6.1
+#plot(roc2, legacy.axes = TRUE, print.thres = TRUE)
+
+plot.roc(data.test.prep$RIESGO, proba.modelo_umbral6, 
+         xlab = "1 - Especificidad", 
+         ylab = "Sensibilidad", 
+         legacy.axes = TRUE,
+         col = "blue",
+         max.auc.polygon = TRUE,
+         auc.polygon = TRUE,
+         auc.polygon.col = "lightblue",
+         print.auc = TRUE,
+         print.thres = TRUE)
+# Log-Loss
+real <- as.numeric(data.test$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(proba.modelo_umbral6, real) -> logloss6.1
+
+result6.1
+```
+
+# 5 REDES NEURONALES
+```{r}
+library(pacman)
+p_load(neuralnet, nnet, NeuralNetTools, caret, gmodels, 
+       caTools)
+```
+
+## 5.1 RNA NeuralNet
+```{r}
+set.seed(123) 
+model_RNA_NN <- neuralnet(RIESGO ~.,
+                     data = data.train.prep1,
+                     hidden = c(2))
+summary(model_RNA_NN)
+model_RNA_NN$weights
+
+# Visualizando la topología de la RNA
+plot(model_RNA_NN)
+```
+### 5.1.1 Evaluando la performance del modelo RNA NeuralNet
+```{r}
+# Evaluando la performance del modelo en la muestra TEST
+output <- compute(model_RNA_NN, data.test.prep1[, -6])
+PROBA.RNA.NN <- output$net.result
+PROBA.RNA.NN <- PROBA.RNA.NN[ ,1] 
+head(PROBA.RNA.NN)
+CLASE.RNA.NN <- ifelse(PROBA.RNA.NN > 0.5,"Alto", "Bajo")
+
+# Matriz de Confusión
+library(gmodels)
+CrossTable(x = data.test.prep1$RIESGO, y = CLASE.RNA.NN,
+           prop.t = FALSE, prop.c = FALSE, prop.chisq = FALSE)
+
+addmargins(table(Real = data.test.prep1$RIESGO,
+                 Clase_Predicha = CLASE.RNA.NN))
+prop.table(table(Real = data.test.prep1$RIESGO,
+                 Clase_Predicha = CLASE.RNA.NN), 1)
+
+# Calcular el accuracy
+CLASE.RNA.NN.F <- ifelse(PROBA.RNA.NN > 0.5, "Alto", "Bajo")
+accuracy <- mean(data.test.prep1$RIESGO == CLASE.RNA.NN.F) ; accuracy
+
+# Calcular el error de mala clasificación
+error <- mean(data.test.prep1$RIESGO != CLASE.RNA.NN.F) ; error
+
+# Curva ROC usando el paquete caTools
+library(caTools)
+colAUC(PROBA.RNA.NN, data.test.prep1$RIESGO, plotROC = TRUE) -> auc_RNA.NN
+auc_RNA.NN
+#abline(0, 1, col = "red", lty = 2) 
+# log loss
+real <- as.numeric(data.test.prep1$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(PROBA.RNA.NN, real)  -> logloss_RNA.NN
+logloss_RNA.NN
+
+# Curva Precision / Recall
+
+library(ROCR)
+pred <- ROCR::prediction(PROBA.RNA.NN,
+                         data.test.prep1$RIESGO)
+perf <- performance(pred, "prec", "rec")
+plot(perf,
+     avg = "threshold",
+     colorize = TRUE,
+     lwd = 3,
+     xlim = c(0, 1),
+     ylim = c(0, 1),
+     main = "Curva Precision/Recall")
+perf7 <- performance(pred, "prec", "rec", measure = "aucpr")
+perf7 <- perf7@y.values; perf7[[1]]
+#result7$byClass["Prevalence"]
+# Obteniendo puntos de corte (precisión y recall)
+puntos.corte <- data.frame(prob = perf@alpha.values[[1]],
+                           pre  = perf@x.values[[1]],
+                           rec  = perf@y.values[[1]])
+library(dplyr)
+library(psych)
+puntos.corte %>% rowwise() %>%
+  mutate(F1 = harmonic.mean(c(pre, rec))) -> puntos.corte
+optimo            <- which.max(puntos.corte$F1)
+puntos.corte[optimo, ]
+prob_opt7 <- puntos.corte[optimo, "prob"]; prob_opt7
+```
+```{r}
+clase.modelo_umbral_normal_RNA.NN <- factor(CLASE.RNA.NN,
+                                            levels = c("Bajo","Alto"))
+result7 <- caret::confusionMatrix(clase.modelo_umbral_normal_RNA.NN,data.test.prep1$RIESGO,positive = "Alto")
+result7
+result7$byClass["Sensitivity"] 
+result7$byClass["Specificity"] 
+result7$overall["Accuracy"]
+result7$byClass["Balanced Accuracy"]
+```
+
+### 5.1.2 NUEVO UMBRAL ROC RNA.NN
+
+```{r}
+proba.modelo_umbral7 <- PROBA.RNA.NN
+roc7 <- roc(data.test.prep1$RIESGO, proba.modelo_umbral7)
+umbral7 <- pROC::coords(roc7, "best")
+clase.modelo_umbral7 <- ifelse(proba.modelo_umbral7 >= umbral7$threshold,
+                               "Alto", "Bajo")
+clase.modelo_umbral7 <- factor(clase.modelo_umbral7 ,
+                               levels = c("Bajo", "Alto"))
+result7.1 <- caret::confusionMatrix(clase.modelo_umbral7,
+                                  data.test.prep1$RIESGO,
+                                  positive = "Alto")
+# Curva ROC y AUC
+colAUC(proba.modelo_umbral7,
+       data.test.prep1$RIESGO,
+       plotROC = F) -> auc7.1
+#plot(roc2, legacy.axes = TRUE, print.thres = TRUE)
+
+plot.roc(data.test.prep1$RIESGO, proba.modelo_umbral7, 
+         xlab = "1 - Especificidad", 
+         ylab = "Sensibilidad", 
+         legacy.axes = TRUE,
+         col = "blue",
+         max.auc.polygon = TRUE,
+         auc.polygon = TRUE,
+         auc.polygon.col = "lightblue",
+         print.auc = TRUE,
+         print.thres = TRUE)
+# Log-Loss
+real <- as.numeric(data.test.prep1$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(proba.modelo_umbral7, real) -> logloss7.1
+logloss7.1
+result7.1
+```
+
+## 5.2 RNA CARET
+
+```{r}
+# 4. RNA con una más de un capa oculta y más de una neurona (nodo)
+# Aplicando el modelo con Validación Cruzada Repetida 
+#RNGkind(sample.kind = "Rounding") 
+set.seed(123)
+
+ctrl <- trainControl(method = "repeatedcv",
+                     repeats = 3, number = 10)
+#                    classProbs = TRUE, summaryFunction = twoClassSummary)
+
+modelo_RNA_CARET <- train(RIESGO~., 
+                    data = data.train.prep1, 
+                    method = "nnet",
+                    trControl = ctrl, 
+                    tuneLength = 5, 
+                    metric = "Accuracy")
+modelo_RNA_CARET
+
+plot(modelo_RNA_CARET)
+
+CLASE.RNA.CARET <- predict(modelo_RNA_CARET, newdata = data.test.prep1 )
+head(CLASE.RNA.CARET)
+
+PROBA.RNA.CARET <- predict(modelo_RNA_CARET, newdata = data.test.prep1, type = "prob")
+PROBA.RNA.CARET <- PROBA.RNA.CARET[, 2]
+head(PROBA.RNA.CARET)
+
+
+```
+### 5.2.1 Evaluando la performance del modelo RNA CARET
+
+```{r}
+# Matriz de Confusión
+library(gmodels)
+CrossTable(x = data.test.prep1$RIESGO, y = CLASE.RNA.CARET,
+           prop.t = FALSE, prop.c = FALSE, prop.chisq = FALSE)
+
+addmargins(table(Real = data.test.prep1$RIESGO,
+                 Clase_Predicha = CLASE.RNA.CARET))
+prop.table(table(Real = data.test.prep1$RIESGO,
+                 Clase_Predicha = CLASE.RNA.CARET), 1)
+
+# Calcular el accuracy
+accuracy <- mean(data.test.prep1$RIESGO == CLASE.RNA.CARET) ; accuracy
+
+# Calcular el error de mala clasificación
+error <- mean(data.test.prep1$RIESGO != CLASE.RNA.CARET) ; error
+
+# Curva ROC usando el paquete caTools
+library(caTools)
+colAUC(PROBA.RNA.CARET, data.test.prep1$RIESGO, plotROC = TRUE)-> auc_RNA.CARET
+auc_RNA.CARET
+#abline(0, 1, col = "red", lty = 2)
+# log loss
+real <- as.numeric(data.test.prep1$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(PROBA.RNA.CARET, real)  -> logloss_RNA.CARET
+logloss_RNA.CARET
+
+# Curva Precision / Recall
+
+library(ROCR)
+pred <- ROCR::prediction(PROBA.RNA.CARET,
+                         data.test.prep1$RIESGO)
+perf <- performance(pred, "prec", "rec")
+plot(perf,
+     avg = "threshold",
+     colorize = TRUE,
+     lwd = 3,
+     xlim = c(0, 1),
+     ylim = c(0, 1),
+     main = "Curva Precision/Recall")
+perf8 <- performance(pred, "prec", "rec", measure = "aucpr")
+perf8 <- perf8@y.values; perf8[[1]]
+#result7$byClass["Prevalence"]
+# Obteniendo puntos de corte (precisión y recall)
+puntos.corte <- data.frame(prob = perf@alpha.values[[1]],
+                           pre  = perf@x.values[[1]],
+                           rec  = perf@y.values[[1]])
+library(dplyr)
+library(psych)
+puntos.corte %>% rowwise() %>%
+  mutate(F1 = harmonic.mean(c(pre, rec))) -> puntos.corte
+optimo            <- which.max(puntos.corte$F1)
+puntos.corte[optimo, ]
+prob_opt8 <- puntos.corte[optimo, "prob"]; prob_opt8
+```
+```{r}
+result8 <- caret::confusionMatrix(CLASE.RNA.CARET, data.test.prep1$RIESGO, positive = "Alto")
+result8
+result8$byClass["Sensitivity"] 
+result8$byClass["Specificity"] 
+result8$overall["Accuracy"]
+result8$byClass["Balanced Accuracy"]
+```
+### 5.1.3 NUEVO UMBRAL ROC RNA.CARET
+
+```{r}
+proba.modelo_umbral8 <- PROBA.RNA.CARET
+roc8 <- roc(data.test.prep1$RIESGO, proba.modelo_umbral8)
+umbral8 <- pROC::coords(roc8, "best")
+clase.modelo_umbral8 <- ifelse(proba.modelo_umbral8 >= umbral8$threshold,
+                               "Alto", "Bajo")
+clase.modelo_umbral8 <- factor(clase.modelo_umbral8 ,
+                               levels = c("Bajo", "Alto"))
+result8.1 <- caret::confusionMatrix(clase.modelo_umbral8,
+                                  data.test.prep1$RIESGO,
+                                  positive = "Alto")
+# Curva ROC y AUC
+colAUC(proba.modelo_umbral8,
+       data.test.prep1$RIESGO,
+       plotROC = F) -> auc8.1
+#plot(roc2, legacy.axes = TRUE, print.thres = TRUE)
+
+plot.roc(data.test.prep1$RIESGO, proba.modelo_umbral8, 
+         xlab = "1 - Especificidad", 
+         ylab = "Sensibilidad", 
+         legacy.axes = TRUE,
+         col = "blue",
+         max.auc.polygon = TRUE,
+         auc.polygon = TRUE,
+         auc.polygon.col = "lightblue",
+         print.auc = TRUE,
+         print.thres = TRUE)
+# Log-Loss
+real <- as.numeric(data.test.prep1$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(proba.modelo_umbral8, real) -> logloss8.1
+logloss8.1
+result8.1
+```
+
+# 6 ARBOLES
+```{r}
+library(pacman)
+p_load(DataExplorer, foreign, gmodels, partykit, rpart, 
+       rpart.plot, gbm, adabag, caTools, caret, ggplot2, 
+       MLmetrics, randomForest, ISLR, manipulate, xgboost, 
+       dplyr)
+```
+
+```{r}
+data.train.prep3 <- data.train        
+data.test.prep3  <- data.test
+```
+
+## 6.1 CART CON CARET Y VALIDACIÓN CRUZADA
+
+```{r}
+modelLookup(model = 'rpart')
+modelLookup(model = 'rpart2')
+ctrl <- trainControl(method = "cv", number = 10)
+set.seed(123)
+modelo_cart <- train(RIESGO ~ ., 
+                     data = data.train.prep3, 
+                     method = "rpart", 
+                     trControl = ctrl, 
+                     tuneLength = 20,
+                     #tuneGrid = expand.grid(cp = seq(0, 0.05, 0.001)),
+                     metric = "Accuracy")
+
+modelo_cart
+modelo_cart$bestTune
+plot(modelo_cart)
+varImp(modelo_cart)
+plot(varImp(modelo_cart))
+modelo_cart$bestTune
+modelo_cart$finalModel
+rpart.plot(modelo_cart$finalModel, digits = -1, type = 2, extra = 101, cex = .7, nn = TRUE)
+
+PROBA.CART <- predict(modelo_cart, newdata = data.test.prep3, type = "prob")
+
+PROBA.CART <- PROBA.CART[, 2]
+head(PROBA.CART)
+
+CLASE.CART <- predict(modelo_cart, newdata = data.test.prep3 )
+head(CLASE.CART)
+
+head(cbind(data.test.prep3,PROBA.CART, CLASE.CART))
+```
+
+### 6.1.1 Evaluando la performance del modelo CART
+
+```{r}
+# Matriz de Confusión
+cm_cart <- caret::confusionMatrix(CLASE.CART,
+                                  data.test.prep3$RIESGO,
+                                  positive = "Alto")
+
+cm_cart
+cm_cart$byClass["Sensitivity"] 
+cm_cart$byClass["Specificity"] 
+cm_cart$overall["Accuracy"]
+
+# Curva ROC usando el paquete caTools
+library(caTools)
+colAUC(PROBA.CART, data.test.prep3$RIESGO, plotROC = TRUE) -> auc_cart
+#abline(0, 1, col = "red")
+auc_cart
+
+# Log-Loss
+library(MLmetrics)
+real <- as.numeric(data.test.prep3$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(PROBA.CART, real) -> logloss_cart
+logloss_cart
+
+```
+
+### 6.1.2 modelo CART umbral ROC
+
+```{r}
+
+```
+
+## 6.2 BAGGING CON CARET Y VALIDACIÓN CRUZADA
+
+```{r}
+modelLookup(model = 'treebag')
+ctrl <- trainControl(method = "cv", number = 10)
+set.seed(123)
+modelo_bag <- train(RIESGO ~ ., 
+                    data = data.train.prep3, 
+                    method = "treebag",
+                    trControl = ctrl, 
+                    tuneLength = 5, 
+                    metric = "Accuracy")
+
+modelo_bag
+
+#plot(modelo_bag)
+
+varImp(modelo_bag)
+
+plot(varImp(modelo_bag))
+
+PROBA.BAG <- predict(modelo_bag, newdata = data.test.prep3, 
+                     type = "prob")
+head(PROBA.BAG)
+PROBA.BAG <- PROBA.BAG[, 2]  
+head(PROBA.BAG)              
+
+CLASE.BAG <- predict(modelo_bag, newdata = data.test.prep3 )
+head(CLASE.BAG)
+
+head(cbind(data.test.prep3, PROBA.BAG, CLASE.BAG))
+```
+
+### 6.2.1 Evaluando la performance del modelo Bagging
+```{r}
+# Matriz de Confusión
+cm_bag <- caret::confusionMatrix(CLASE.BAG,
+                                 data.test.prep3$RIESGO,
+                                 positive = "Alto")
+
+cm_bag
+cm_bag$byClass["Sensitivity"] 
+cm_bag$byClass["Specificity"] 
+cm_bag$overall["Accuracy"]
+
+colAUC(PROBA.BAG, data.test.prep3$RIESGO, plotROC = TRUE) -> auc_bag
+#abline(0, 1, col = "red")
+auc_bag 
+
+real <- as.numeric(data.test.prep3$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(PROBA.BAG, real) -> logloss_bag
+logloss_bag
+
+```
+
+### 6.2.2 modelo Bagging umbral ROC
+
+```{r}
+
+```
+
+## 6.3 RANDOM FOREST CON CARET Y VALIDACIÓN CRUZADA
+```{r}
+modelLookup(model ='rf')
+modelLookup(model = 'ranger')
+ctrl <- trainControl(method = "cv", number = 10)
+set.seed(123)
+modelo_rf <- train(RIESGO ~ ., 
+                   data = data.train.prep3, 
+                   method = "rf", 
+                   trControl = ctrl, 
+                   tuneLength = 5,   
+                   # Mínimo 2, 3, 4, 5, 6                    
+                   # tuneGrid = expand.grid(rf = seq(2, 10)),
+                   metric = "Accuracy")
+
+modelo_rf
+
+plot(modelo_rf)
+
+varImp(modelo_rf)
+
+plot(varImp(modelo_rf))
+
+PROBA.RF <- predict(modelo_rf, newdata = data.test.prep3, type = "prob")
+PROBA.RF <- PROBA.RF[, 2]
+head(PROBA.RF)
+
+CLASE.RF <- predict(modelo_rf, newdata = data.test.prep3 )
+head(CLASE.RF)
+
+head(cbind(data.test.prep3, PROBA.RF, CLASE.RF))
+```
+
+## 6.3.1 Evaluando la performance del modelo Random Forest
+
+```{r}
+# Matriz de Confusión
+cm_rf <- caret::confusionMatrix(CLASE.RF,
+                                data.test.prep3$RIESGO,
+                                positive = "Alto")
+
+cm_rf
+cm_rf$byClass["Sensitivity"] 
+cm_rf$byClass["Specificity"] 
+cm_rf$overall["Accuracy"]
+
+colAUC(PROBA.RF, data.test.prep3$RIESGO, plotROC = TRUE) -> auc_rf
+#abline(0, 1, col = "red")
+auc_rf
+
+real <- as.numeric(data.test.prep3$RIESGO)
+real <- ifelse(real == 2, 1, 0)
+LogLoss(PROBA.RF, real) -> logloss_rf
+logloss_rf
+
+```
+
+### 6.3.2 modelo Random Forest umbral ROC
+
+```{r}
+
+```
+
+
+
+
+
+
+
+
+# Comparando el entrenamiento de los modelos
+
+```{r}
+# Crea una lista que contiene los dos modelos entrenados: 'modelo_knn' y 'modelo_rl'.
+modelos  <- list(k_nn = modelo_knn, Logistica = modelo_rl, Naive_Bayes= modelo_nb)
+
+# La función 'resamples' de la biblioteca 'caret' compila los resultados de la validación cruzada repetida de los dos modelos en un solo objeto.
+comparacion_modelos <- resamples(modelos)
+
+# Muestra un resumen de los resultados de la validación cruzada repetida de los dos modelos.
+summary(comparacion_modelos)
+
+# Crea un gráfico de caja (box-and-whisker plot) de la precisión de los dos modelos. 
+# Este gráfico muestra la mediana, los cuartiles y los valores atípicos de la precisión de cada modelo.
+bwplot(comparacion_modelos, metric = "Accuracy")
+
+# Crea un gráfico de densidad de la precisión de los dos modelos. 
+# Este gráfico muestra la distribución de la precisión de cada modelo.
+densityplot(comparacion_modelos, metric = "Accuracy", auto.key = TRUE)
+
+```
+
+# Resumiendo y comparando los modelos en el test
+
+```{r}
+# Crea un vector de caracteres con los nombres de los dos algoritmos: 'k-nn' y 'Regresión Logística'.
+algoritmos    <- c("k-nn", "Regresion Logística","Naive Bayes",
+                   "k-nn u", "Regresion Logística u","Naive Bayes u")
+
+umbral <- c(0.5, 0.5,0.5,
+            umbral1$threshold,umbral2$threshold,umbral3$threshold)
+
+
+# Crea un vector numérico con las precisiones equilibradas de los dos modelos.
+accuracy_bal  <- c(result1$byClass["Balanced Accuracy"], 
+                   result2$byClass["Balanced Accuracy"],
+                   result3$byClass["Balanced Accuracy"],
+                   result1.1$byClass["Balanced Accuracy"], 
+                   result2.1$byClass["Balanced Accuracy"],
+                   result3.1$byClass["Balanced Accuracy"])
+
+# Muestra la precisión general del modelo, que es la proporción de predicciones correctas.
+Accuracy  <- c( result1$overall["Accuracy"], 
+                result2$overall["Accuracy"],
+                result3$overall["Accuracy"],
+                result1.1$overall["Accuracy"], 
+                result2.1$overall["Accuracy"],
+                result3.1$overall["Accuracy"])
+
+# Muestra la sensibilidad del modelo, que es la proporción de verdaderos positivos que se identificaron correctamente.
+Sensitivity  <- c( result1$byClass["Sensitivity"], 
+                   result2$byClass["Sensitivity"],
+                   result3$byClass["Sensitivity"],
+                   result1.1$byClass["Sensitivity"], 
+                   result2.1$byClass["Sensitivity"],
+                   result3.1$byClass["Sensitivity"])
+
+# Muestra la especificidad del modelo, que es la proporción de verdaderos negativos que se identificaron correctamente.
+Specificity  <- c(result1$byClass["Specificity"], 
+                  result2$byClass["Specificity"],
+                  result3$byClass["Specificity"],
+                  result1.1$byClass["Specificity"], 
+                  result2.1$byClass["Specificity"],
+                  result3.1$byClass["Specificity"])
+
+# Crea un vector numérico con las áreas bajo la curva ROC de los dos modelos.
+area_roc      <- c(auc_knn, auc_rl,auc_nb,
+                   auc1.1, auc2.1,auc3.1)
+
+# Crea un vector numérico con las pérdidas logarítmicas de los dos modelos.
+logloss <- c(logloss_knn, logloss_rl,logloss_nb,
+             logloss1.1, logloss2.1,logloss3.1)
+
+# Crea un dataframe que contiene los nombres de los algoritmos y las tres métricas de rendimiento de los modelos.
+# Cada fila del dataframe corresponde a un algoritmo y cada columna a una métrica de rendimiento.
+comparacion <- data.frame(algoritmos, umbral,  accuracy_bal, area_roc, logloss,
+                          Accuracy, Sensitivity, Specificity)
+
+# Muestra el dataframe de comparación.
+
+comparacion
+```
